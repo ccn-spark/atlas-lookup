@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The live version is shown next to the
 title in the app (and at `/api/version`, or `atlaslookup --version`).
 
-## Unreleased
+## 0.20.1 (2026-12-04)
 - **Local / global peak**: two buttons in the T-value range. **Local peak** climbs from
   the crosshair to the nearest local maximum of its cluster; **Global peak** goes to the
   cluster's strongest voxel. Both show the MNI coordinate, T and p (one-sided,

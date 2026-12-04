@@ -54,7 +54,8 @@ src/atlaslookup/
   labels.py       label-file readers (tsv/csv, LUT txt, FSL xml)
   grids.py        voxel grids (voxel index <-> mm)
   query.py        input resolution (mm / voxel, 1-based default) + best_guess()
-  results.py      read-only access to the user's stat maps (any .nii; SPM T header gives df/p): list, value, clusters, cluster_at
+  results.py      read-only access to the user's stat maps (any .nii; SPM T header gives df/p): list, value, clusters, cluster_at,
+                  peak (local / global peak of the cluster at a point)
                   (which cluster-table row a point falls in; clusters are cached per map +
                   threshold/sign/k in _clusters, keyed by file mtime)
   quiz.py         quiz regions, interior points, masks, brain-division mapping
@@ -71,7 +72,8 @@ src/atlaslookup/
                       highlight at the crosshair (/api/lookup gets its threshold/sign/min_voxels).
                       Each map's colour bars live in its row (viewertools barHost)
   static/quiz.js      quiz + progress UI; exports matchName() for tests
-  screenshots.py  saves camera-button ("scr") captures as DATA_DIR/image/<date_time>.png
+  screenshots.py  saves camera-button ("scr") captures as DATA_DIR/image/<date_time>.png, and the
+                  overlay-free twin as <date_time>_anat.png (save_pair only accepts an existing stem)
   static/viewertools.js  crosshair toggle, slice coordinate labels, "scr" capture; exports sliceLabel() for tests
   static/overlays.js  local NIfTI overlays read in the browser (never uploaded); exports tSf/tFromP/dfFromHeader for tests
                       dropSmallClusters() applies k to the displayed stat maps (same clusters as results._clusters)

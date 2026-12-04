@@ -63,7 +63,7 @@ const CROSSHAIR_NEAR_MM = 8;  // on the inflated brain, show the crosshair only 
 const DEPTHS = [0, 1, 2, 3, 4];  // mm beneath the pial surface sampled for the mesh style
 const REGION_SEE_THROUGH = 0.35;
 const TRACT_OPACITY = 0.9;  // a touch see-through, so regions behind a tract still show  // region opacity when results are shown only inside them
-const W = 2400, H = 800, BAND = 160;  // capture size, matching the slice captures
+const W = 2400, H = 800, BAND = 200;  // capture size, matching the slice captures
 
 // --- sampling volumes at mesh vertices (pure, exported for tests) ---------------------
 
@@ -602,16 +602,23 @@ export function createViewer3D({ Niivue, NVImage, getNv, store, wrap, canvas, co
   });
 
   // "scr" while the 3D tab is open: the render plus the colour bars, same size as the
-  // slice captures. Copy right after a redraw (the WebGL canvas is not preserved).
-  function capture(drawBars) {
+  // slice captures, on a transparent background. Copy right after a redraw (the WebGL canvas is not preserved).
+  function capture(drawBars, clearBlack) {
     // must be synchronous: the WebGL canvas is copied right after
+    // without the crosshair and the orientation cube (its A, P, S, ... letters)
+    const v = focused ? focus.nv : nv3, saved = v && [v.opts.show3Dcrosshair, v.opts.isOrientCube];
+    if (v) Object.assign(v.opts, { show3Dcrosshair: false, isOrientCube: false });
     if (focused) focus.redraw(); else drawNow();
     const src = focused ? focus.canvas : nv3.canvas, out = document.createElement("canvas");
     out.width = W; out.height = H + BAND;
     const ctx = out.getContext("2d");
-    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, out.width, out.height);
     const k = Math.min(W / src.width, H / src.height);
     ctx.drawImage(src, (W - src.width * k) / 2, (H - src.height * k) / 2, src.width * k, src.height * k);
+    if (v) {
+      [v.opts.show3Dcrosshair, v.opts.isOrientCube] = saved;
+      if (focused) focus.redraw(); else drawNow();
+    }
+    clearBlack?.(ctx, 0, 0, W, H);  // transparent background, as in slice captures
     drawBars(ctx, H);
     return new Promise((resolve) => out.toBlob(resolve, "image/png"));
   }
@@ -623,6 +630,6 @@ export function createViewer3D({ Niivue, NVImage, getNv, store, wrap, canvas, co
     get active() { return active; },
     get nv() { return nv3; },
     follow: () => active && sync(),
-    capture: (drawBars) => (active && (focused || nv3) ? capture(drawBars) : null),
+    capture: (drawBars, clearBlack) => (active && (focused || nv3) ? capture(drawBars, clearBlack) : null),
   };
 }

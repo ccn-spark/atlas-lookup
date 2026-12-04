@@ -1,6 +1,8 @@
-"""Viewer captures from the "scr" button, saved as PNGs named by date and time."""
+"""Viewer captures from the camera button, saved as PNGs named by date and time
+(each with an anatomy-only twin, <name>_anat.png)."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -20,6 +22,21 @@ def save_png(data: bytes, folder: Path, now: datetime | None = None) -> Path:
     path, n = folder / f"{stamp}.png", 2
     while path.exists():
         path, n = folder / f"{stamp}_{n}.png", n + 1
+    path.write_bytes(data)
+    return path
+
+
+STEM = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(_\d+)?$")
+
+
+def save_pair(data: bytes, folder: Path, stem: str) -> Path:
+    """Write the anatomy-only twin of capture <stem>.png as <stem>_anat.png. The stem
+    must name a capture already in folder, so a request can't choose any other path."""
+    if not data.startswith(PNG_MAGIC):
+        raise ValueError("Not a PNG image")
+    if not STEM.match(stem) or not (folder / f"{stem}.png").is_file():
+        raise ValueError("No such capture")
+    path = folder / f"{stem}_anat.png"
     path.write_bytes(data)
     return path
 

@@ -107,10 +107,14 @@ the slices, from the threshold to its strongest value, in T or in p (one-sided,
 uncorrected) as you thresholded it, with separate + and − bars. Type into the
 boxes at either end to set the minimum (the threshold) or the maximum of the
 colour range; **auto** resets the maximum to the strongest value in the map. The **camera** button saves
-the three slices and the colour bars as one PNG, always 2400 × 960 px, in
-`~/.atlaslookup/image/`, named by the date and time (e.g.
+the three slices and the colour bars (each with the path of its map) as one PNG,
+always 2400 × 1000 px, in `~/.atlaslookup/image/`, named by the date and time (e.g.
 `2026-10-28_09-19-20.png`), and opens that folder in Finder (Explorer on
-Windows) with the new image selected.
+Windows) with the new image selected. Next to it, `2026-10-28_09-19-20_anat.png`
+shows the same slices with no overlays (the template brain only), for figures.
+Both have a transparent background (the black around the brain is removed), and their
+text is white with a dark outline, so they sit on light or dark slides. The crosshair and
+the orientation letters (A, P, S, ...) are left out of captures; the view on screen keeps them.
 
 Each atlas card shows the label at that voxel, the probabilities (for
 probabilistic atlases), the share of each region within the chosen radius, and
@@ -314,10 +318,24 @@ page switches to one column with the viewer on top.
   captures. Labels are not saved; they are gone when you close the page. **Opacity** sets how see-through it is (remembered,
   and applied in the 3D view too). The equivalent p is shown, using the df from the SPM
   header.
-- **Readout:** T and p at whatever point you click.
+- **Readout:** T and p at whatever point you click. Coordinates are rounded to whole
+  mm (clicks, drags, typed values, peaks, table rows), and the crosshair snaps to
+  them; tick **Decimal coordinates** under
+  x, y, z to keep decimals.
 - **Clusters:** clusters use 18-connectivity, as in SPM, with a minimum size
-  **k**. The table lists each peak with Harvard-Oxford, Juelich and Brodmann
+  **k** (in voxels of the map, in 3D: a large cluster can look small on one slice).
+  The table lists each peak with Harvard-Oxford, Juelich and Brodmann
   labels; click a row to jump to it.
+- **Peaks:** **Local peak** climbs from the crosshair to the nearest local maximum
+  of its cluster; **Global peak** goes to the cluster's strongest voxel. Both show
+  the MNI coordinate, T and p (one-sided, uncorrected). They look in the shown maps
+  (active map first) and make the map whose cluster contains the crosshair active. A point up to 2 voxels
+  outside a cluster (the smoothed display spills colour past its edge) counts as that cluster.
+- **Save CSV** (in the cluster table) downloads every cluster at the current T,
+  sign (+, − or both) and k: cluster, sign, peak x, y, z, T, p, k (voxels),
+  volume, side (L/R) and the region at the peak in several atlases (with its
+  probability where the atlas has one). The settings are in `#` comment lines at
+  the top (pandas: `read_csv(path, comment="#")`).
 
 ### Local overlays
 

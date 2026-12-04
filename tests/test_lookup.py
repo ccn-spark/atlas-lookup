@@ -370,6 +370,82 @@ def test_results_lists_any_nifti(tmp_path):
         r.resolve("Rank5/notes.nii.txt")
 
 
+def _two_peak_map(folder):
+    """One cluster with two maxima (T 6 at i=4, T 5 at i=12) joined by a T 3.5 ridge, a
+    3-voxel cluster, and a negative cluster; 2 mm voxels, origin at voxel 0."""
+    d = np.zeros((20, 10, 10), np.float32)
+    d[2:15, 4:7, 4:7] = 3.5
+    d[4, 5, 5], d[12, 5, 5] = 6.0, 5.0
+    d[3, 5, 5] = d[5, 5, 5] = 4.5
+    d[11, 5, 5] = d[13, 5, 5] = 4.2
+    d[17, 1:4, 1] = 4.0          # 3 voxels
+    d[16:19, 6:9, 6:9] = -4.0    # 27 voxels, negative
+    img = nib.Nifti1Image(d, np.diag([2.0, 2, 2, 1]))
+    img.header["descrip"] = b"SPM{T_[20.0]} - two peaks"
+    img.to_filename(str(folder / "spmT_0001.nii"))
+    return "spmT_0001.nii"
+
+
+def test_cluster_peaks(tmp_path):
+    """Local peak: climb from the point to the nearest maximum of its cluster; global
+    peak: the cluster's strongest voxel; outside every cluster (or below k): none."""
+    from atlaslookup.results import Results
+
+    m, r = _two_peak_map(tmp_path), Results(tmp_path)
+    near_second = [2 * 10, 10, 10]                                    # voxel (10, 5, 5)
+    loc = r.peak(m, near_second, 3.0, "both", 5, "local")
+    assert loc["mm"] == [24.0, 10.0, 10.0] and loc["t"] == 5.0 and loc["voxel"] == [13, 6, 6]
+    assert 0 < loc["p"] < 1e-3 and loc["cluster"] == 0
+    glob = r.peak(m, near_second, 3.0, "both", 5, "global")
+    assert glob["mm"] == [8.0, 10.0, 10.0] and glob["t"] == 6.0
+    assert r.peak(m, [2 * 5, 10, 10], 3.0, "both", 5, "local")["t"] == 6.0
+    neg = r.peak(m, [34, 14, 14], 3.0, "both", 5, "global")
+    assert neg["sign"] == "neg" and neg["t"] == -4.0
+    assert r.peak(m, [34, 4, 2], 3.0, "both", 5, "local") is None       # 3 voxels < k
+    assert r.peak(m, [34, 4, 2], 3.0, "both", 3, "local")["t"] == 4.0
+    assert r.peak(m, [0, 0, 0], 3.0, "both", 5, "global") is None
+    assert r.peak(m, [34, 14, 14], 3.0, "pos", 5, "global") is None     # sign switched off
+    # just past the edge (the viewer's interpolated colour spills there): nearest cluster voxel
+    assert r.peak(m, [20, 14, 10], 3.0, "both", 5, "local")["t"] == 5.0   # voxel (10, 7, 5)
+    assert r.peak(m, [20, 18, 10], 3.0, "both", 5, "local") is None       # 3 voxels out
+
+
+def test_cluster_csv(tmp_path, monkeypatch):
+    """The CSV lists every cluster above k for the signs switched on, with peak x, y, z,
+    T, p, k, side and region columns, and the settings in comment lines."""
+    import csv
+    import io
+
+    from fastapi.testclient import TestClient
+    from atlaslookup import server
+    from atlaslookup.results import Results
+
+    m = _two_peak_map(tmp_path)
+    monkeypatch.setattr(server, "RESULTS", Results(tmp_path))
+    c = TestClient(server.app)
+
+    def table(**kw):
+        r = c.get("/api/results/clusters.csv", params={"map": m, "threshold": 3, **kw})
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+        lines = r.text.splitlines()
+        comments = [ln for ln in lines if ln.startswith("#") or ln.startswith('"#')]
+        rows = list(csv.DictReader(io.StringIO("\n".join(ln for ln in lines if ln not in comments))))
+        return r, comments, rows
+
+    r, comments, rows = table(sign="both", min_voxels=5)
+    assert "spmT_0001_T3_both_k5_clusters.csv" in r.headers["content-disposition"]
+    assert any("k >= 5" in ln for ln in comments) and any("uncorrected, one-sided" in ln for ln in comments)
+    assert [(x["sign"], x["T"], x["k_voxels"]) for x in rows] == [("+", "6.0", "117"), ("-", "-4.0", "27")]
+    assert rows[0]["x"] == "8" and rows[0]["side"] == "R" and float(rows[0]["p_unc"]) < 1e-3
+    assert set(rows[0]) >= {"cluster", "x", "y", "z", "T", "p_unc", "k_voxels", "side"}
+    assert len(table(sign="both", min_voxels=1)[2]) == 3                  # the 3-voxel cluster too
+    assert [x["sign"] for x in table(sign="neg", min_voxels=5)[2]] == ["-"]
+    assert [x["sign"] for x in table(sign="pos", min_voxels=5)[2]] == ["+"]
+    p = c.get("/api/results/peak", params={"map": m, "x": 20, "y": 10, "z": 10, "kind": "local"}).json()
+    assert p["t"] == 5.0
+    assert c.get("/api/results/peak", params={"map": m, "x": 0, "y": 0, "z": 0}).json()["found"] is False
+
+
 def test_results_refuses_paths_outside_folder(results_dir):
     from atlaslookup.results import Results
 
@@ -479,9 +555,42 @@ def test_screenshot_route(tmp_path, monkeypatch):
     assert c.post("/api/screenshot", content=PNG_MAGIC, headers={"Content-Type": "text/plain"}).status_code == 415
     assert c.post("/api/screenshot", content=b"nope", headers={"Content-Type": "image/png"}).status_code == 400
     # Oversized uploads are refused from the declared length, before the body is read.
+    # The anatomy-only twin goes next to an existing capture, named after it, without a
+    # second Finder window; a stem that isn't a saved capture is refused.
+    stem = r.json()["stem"]
+    t = c.post(f"/api/screenshot?pair={stem}", content=PNG_MAGIC + b"a", headers={"Content-Type": "image/png"})
+    assert t.status_code == 200 and t.json()["file"] == f"{stem}_anat.png"
+    assert (tmp_path / "image" / f"{stem}_anat.png").read_bytes() == PNG_MAGIC + b"a"
+    for bad in ["../x", "2020-01-01_00-00-00", f"{stem}_anat", "notes"]:
+        assert c.post(f"/api/screenshot?pair={bad}", content=PNG_MAGIC,
+                      headers={"Content-Type": "image/png"}).status_code == 400
     monkeypatch.setattr(server, "MAX_BYTES", 4)
     assert c.post("/api/screenshot", content=PNG_MAGIC, headers={"Content-Type": "image/png"}).status_code == 413
     assert len(shown) == 1
+
+
+def test_capture_background_is_transparent():
+    """static/viewertools.js clearBlack: black becomes transparent, the dark rim fades with
+    its colour restored, and brain, overlay and text pixels are untouched."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    import atlaslookup
+
+    js = Path(atlaslookup.__file__).parent / "static" / "viewertools.js"
+    px = [0, 0, 0, 255,  12, 12, 12, 255,  90, 90, 90, 255,  200, 30, 0, 255,  255, 255, 255, 255]
+    script = (f"import {{ clearBlack }} from {str(js)!r};"
+              f"console.log(JSON.stringify(Array.from(clearBlack(new Uint8ClampedArray({px})))));")
+    out = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert got[3] == 0                                  # black: transparent
+    assert got[4:8] == [24, 24, 24, 128]                # rim: half transparent, colour restored
+    assert got[8:] == px[8:]                            # brain, overlay, text: unchanged
 
 
 def test_slice_labels():

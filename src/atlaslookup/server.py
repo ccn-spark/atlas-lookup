@@ -30,8 +30,13 @@ GET /api/folders?path=                   subfolder names of a folder (for choosi
 POST /api/results/folder                 body: {"path": ...}; makes it the results folder (saved in settings.json)
 GET /api/results/clusters?map=&threshold=&sign=pos|neg|both&min_voxels=
                                          clusters + peaks, labelled by atlas
+GET /api/results/clusters.csv?(same)     every cluster above k as a CSV file: peak x, y, z, T, p,
+                                         k, side (L/R) and the region at the peak in several atlases
+GET /api/results/peak?map=&x=&y=&z=&threshold=&sign=&min_voxels=&kind=local|global
+                                         the local or global peak of the cluster containing x, y, z
 GET /api/lookup?...&map={id}             adds the T / p value at the point
 POST /api/screenshot                     body: a PNG of the viewer; saved as image/<date_time>.png and shown in Finder/Explorer
+POST /api/screenshot?pair=<date_time>    its anatomy-only twin, saved next to it as <date_time>_anat.png
 
 The lookup endpoint is stateless (one coordinate in, all atlas readouts out);
 the viewer in the UI calls it on every click.
@@ -39,6 +44,9 @@ the viewer in the UI calls it on every click.
 from __future__ import annotations
 
 import colorsys
+import csv
+import io
+import re
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
@@ -47,7 +55,7 @@ from fastapi.staticfiles import StaticFiles
 from .atlas import LABEL_FILE, OVERLAY_FILE, load_atlases
 from .config import IMAGE_DIR, INFLATED_MESH_FILE, INFLATED_MORPH_FILE, MESH_FILE, STATIC_DIR, TEMPLATE_FILE
 from .grids import load_grids
-from .screenshots import MAX_BYTES, reveal, save_png
+from .screenshots import MAX_BYTES, reveal, save_pair, save_png
 from . import quiz, regions, tracts
 from .results import Results, configured_dir, list_folders, repo_warning, save_results_dir
 from .query import best_guess, query, resolve_mm
@@ -59,6 +67,8 @@ GRIDS = load_grids()
 RESULTS = Results(configured_dir())
 # Atlases used to label cluster peaks, in column order.
 PEAK_ATLASES = ["harvard-oxford-cort", "harvard-oxford-sub", "juelich", "talairach-ba"]
+# Atlases in the cluster CSV: the table's, plus a few more for grey-matter peaks.
+CSV_ATLASES = PEAK_ATLASES + ["talairach-gyrus", "destrieux2009", "yeo2011-7networks"]
 
 
 @app.middleware("http")
@@ -131,12 +141,14 @@ async def screenshot(request: Request):
     data = await request.body()
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "Image too large")
+    pair = request.query_params.get("pair")
     try:
-        path = save_png(data, IMAGE_DIR)
+        path = save_pair(data, IMAGE_DIR, pair) if pair else save_png(data, IMAGE_DIR)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    reveal(path)
-    return {"file": path.name, "folder": str(path.parent)}
+    if not pair:  # the twin lands next to it; Finder is already open there
+        reveal(path)
+    return {"file": path.name, "stem": path.stem, "folder": str(path.parent)}
 
 
 @app.get("/api/lookup")
@@ -397,6 +409,60 @@ def results_file(rel: str):
         raise HTTPException(404, "No such stat map")
 
 
+def _peak_labels(mm, atlas_ids) -> dict:
+    return {r["atlas"]["id"]: best_guess(r) for r in query(ATLASES, mm, radius_mm=5, only=atlas_ids)}
+
+
+@app.get("/api/results/peak")
+def results_peak(
+    map: str, x: float, y: float, z: float,
+    threshold: float = Query(3.0, gt=0),
+    sign: str = Query("both", pattern="^(pos|neg|both)$"),
+    min_voxels: int = Query(5, ge=1),
+    kind: str = Query("local", pattern="^(local|global)$"),
+):
+    try:
+        res = RESULTS.peak(map, [x, y, z], threshold, sign, min_voxels, kind)
+    except FileNotFoundError:
+        raise HTTPException(404, f"No stat map {map!r}")
+    # Not an error (so no 404 in the browser console): the UI shows the message.
+    return res or {"found": False, "detail": "The crosshair is not in a cluster at the current T, sign and k"}
+
+
+@app.get("/api/results/clusters.csv")
+def results_clusters_csv(
+    map: str,
+    threshold: float = Query(3.0, gt=0),
+    sign: str = Query("both", pattern="^(pos|neg|both)$"),
+    min_voxels: int = Query(5, ge=1),
+):
+    try:
+        res = RESULTS.clusters(map, threshold, sign, min_voxels, limit=1_000_000)
+    except FileNotFoundError:
+        raise HTTPException(404, f"No stat map {map!r}")
+    cols = [i for i in CSV_ATLASES if i in ATLASES]
+    out = io.StringIO()
+    w = csv.writer(out)
+    # Settings as comment lines (pandas: read_csv(..., comment="#")).
+    for line in [f"map: {map}", f"contrast: {res['contrast']}", f"df: {res['df'] if res['df'] else 'none (not an SPM T map)'}",
+                 f"threshold: |T| >= {threshold} ({ {'both': 'positive and negative', 'pos': 'positive', 'neg': 'negative'}[sign]}), "
+                 f"cluster size k >= {min_voxels} voxels", "p: uncorrected, one-sided",
+                 "regions: the label at the peak (probability for probabilistic atlases), else the nearest within 5 mm"]:
+        w.writerow([f"# {line}"])
+    w.writerow(["cluster", "sign", "x", "y", "z", "T", "p_unc", "k_voxels", "volume_mm3", "side",
+                *[ATLASES[i].manifest.name for i in cols]])
+    for n, c in enumerate(res["clusters"], 1):
+        x, y, z = c["peak_mm"]
+        labels = _peak_labels(c["peak_mm"], cols)
+        w.writerow([n, "+" if c["sign"] == "pos" else "-", round(x), round(y), round(z), c["peak_t"],
+                    f"{c['peak_p']:.3g}" if c["peak_p"] else "", c["voxels"], c["mm3"],
+                    "L" if x < 0 else "R" if x > 0 else "midline", *[labels.get(i) or "" for i in cols]])
+    stem = re.sub(r"[^\w.-]+", "_", map.rsplit(".nii", 1)[0])
+    name = f"{stem}_T{threshold:g}_{sign}_k{min_voxels}_clusters.csv"
+    return Response(out.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @app.get("/api/results/clusters")
 def results_clusters(
     map: str,
@@ -410,8 +476,7 @@ def results_clusters(
         raise HTTPException(404, f"No stat map {map!r}")
     labelled = [i for i in PEAK_ATLASES if i in ATLASES]
     for c in res["clusters"]:
-        c["labels"] = {r["atlas"]["id"]: best_guess(r)
-                       for r in query(ATLASES, c["peak_mm"], radius_mm=5, only=labelled)}
+        c["labels"] = _peak_labels(c["peak_mm"], labelled)
     res["label_atlases"] = [{"id": i, "role": ATLASES[i].manifest.role, "name": ATLASES[i].manifest.name}
                             for i in labelled]
     return res

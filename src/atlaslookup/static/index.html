@@ -90,6 +90,7 @@
   .xyz { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
   .xyz div { display: flex; flex-direction: column; }
   .xyz span { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .dec-toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin: -6px 0 14px; }
   input[type=number], select { width: 100%; font: inherit; color: var(--ink); background: var(--bg);
     border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px; }
   input[type=number] { font-variant-numeric: tabular-nums; }
@@ -448,6 +449,9 @@
   #peaks .sign { font-weight: 700; } #peaks .sign.pos { color: #c25a00; } #peaks .sign.neg { color: #2f6fb5; }
   #peaks .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
   #peaks .muted { color: var(--muted); }
+  .peak-go { display: inline-flex; gap: 4px; }
+  .peak-info { flex-basis: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .peak-info[hidden] { display: none; }
   .ov-panel { margin-top: 2px; }
   .ov-panel[hidden] { display: none; }
   .ov-layer { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
@@ -520,6 +524,8 @@
         <div><span id="ly">y</span><input type="number" id="y" step="any" value="18" required></div>
         <div><span id="lz">z</span><input type="number" id="z" step="any" value="24" required></div>
       </div>
+      <label class="dec-toggle" title="Off: MNI coordinates are rounded to whole mm. On: decimals (e.g. a peak at 31.5) are kept.">
+        <input type="checkbox" id="decimals"> Decimal coordinates</label>
       <div class="row">
         <label class="small" for="grid">Reference grid</label>
         <select id="grid"></select>
@@ -666,8 +672,12 @@
             <option value="both">± both</option><option value="pos">+ positive</option><option value="neg">− negative</option>
           </select></label>
           <label>k ≥ <input type="number" id="statK" min="1" step="1" value="5" title="Minimum cluster size (voxels)"></label>
+          <span class="peak-go" role="group" aria-label="Go to a peak of the cluster at the crosshair">
+            <button type="button" class="btn small" data-peak="local" title="Climb from the crosshair to the nearest local maximum of its cluster">Local peak</button>
+            <button type="button" class="btn small" data-peak="global" title="The strongest voxel of the cluster at the crosshair">Global peak</button></span>
           <span class="grow"></span>
           <span class="hint" style="margin:0" id="statInfo"></span>
+          <span class="peak-info" id="peakInfo" hidden></span>
         </div>
       </div>
       <div class="ov-panel lookup-only" id="ovPanel" hidden></div>
@@ -739,6 +749,21 @@ async function voxelFor(mm) {
 $("base").addEventListener("click", (e) => { if (e.target.dataset.base) { state.base = +e.target.dataset.base; setSeg($("base"), "base", state.base); lookup(); } });
 $("radius").addEventListener("input", () => ($("rout").textContent = $("radius").value + " mm"));
 $("radius").addEventListener("change", () => lookup());
+
+// Decimal MNI coordinates only when asked for: by default every point (typed, clicked,
+// a peak, a table row, the URL) is rounded to whole mm before it is looked up. Typing a
+// decimal is still accepted (step "any"), so the form never refuses it; it is rounded.
+state.decimals = store.get("decimals", false);
+$("decimals").checked = state.decimals;
+$("decimals").addEventListener("change", () => {
+  state.decimals = $("decimals").checked;
+  store.set("decimals", state.decimals);
+  lookup();
+});
+function roundCoords() {
+  if (state.decimals || state.mode !== "mm") return;
+  for (const a of ["x", "y", "z"]) if ($(a).value !== "") $(a).value = Math.round(+$(a).value) || 0;
+}
 
 // Alt+arrow nudges by one voxel of the selected grid (or 1 mm with no grid).
 ["x", "y", "z"].forEach((a, axis) => $(a).addEventListener("keydown", (e) => {
@@ -865,7 +890,7 @@ async function initViewer() {
     getCoords: () => ({ mode: state.mode, base: state.base, grid: state.grids.find((g) => g.id === $("grid").value) }),
     getLegend: () => (quizApi?.active ? [] : [...overlaysApi.legend(), ...statLegend()]),
     wrap: document.querySelector(".glwrap"), toggle: $("crosshairOn"), button: $("scrBtn"), setHint: flashHint,
-    altCapture: (drawBars) => view3d?.capture(drawBars), barsHost: $("statRange"),
+    altCapture: (drawBars, clearBlack) => view3d?.capture(drawBars, clearBlack), barsHost: $("statRange"),
     // Each results-folder map's bars sit in its row of the Stat maps list.
     barHost: (e) => e.key.startsWith("stat:") ? [...$("statList").querySelectorAll(".sl-bars")].find((el) => el.dataset.map === e.key.slice(5)) : null,
   });
@@ -909,10 +934,16 @@ async function initViewer() {
   nv.onLocationChange = (d) => {
     if (Date.now() < suppressClick) return;
     if (quizApi?.active) { quizApi.onViewerClick(Array.from(d.mm.slice(0, 3), Math.round)); return; }
-    overlaysApi.readout(Array.from(d.mm.slice(0, 3)));
+    // d.mm is a Float32Array. Unless decimals are on, snap the crosshair itself to whole
+    // mm as it is clicked or dragged, so what you see is the point that is looked up.
+    const mm = Array.from(d.mm.slice(0, 3), (v) => (state.decimals ? +v.toFixed(2) : Math.round(v) || 0));
+    if (!state.decimals && mm.some((v, i) => Math.abs(v - d.mm[i]) > 1e-3)) {
+      nv.scene.crosshairPos = nv.mm2frac(mm);
+      nv.drawScene();
+    }
+    overlaysApi.readout(mm);
     clearTimeout(t);
-    // d.mm is a Float32Array; snap to whole mm (the template is 1 mm).
-    t = setTimeout(() => lookupAtMM(Array.from(d.mm.slice(0, 3), Math.round)), 120);
+    t = setTimeout(() => lookupAtMM(mm), 120);
   };
   await initStats();
   await rebuildOverlays();
@@ -1118,7 +1149,7 @@ function debounce(key, fn, ms = 400) {
 function statLegend() {
   return state.stats.filter((e) => e.visible && e.maxAbs).flatMap((e) => {
     const base = {
-      key: "stat:" + e.map, name: e.label || mapLabel(e.map), from: e.threshold, to: Math.max(e.max ?? e.maxAbs, e.threshold + 0.01),
+      key: "stat:" + e.map, name: e.label || mapLabel(e.map), path: `${state.resultsFolder}/${e.map}`, from: e.threshold, to: Math.max(e.max ?? e.maxAbs, e.threshold + 0.01),
       df: e.df, mode: "t", auto: e.max == null,
       // Edits from the colour bar. Both reload the map (and the threshold its cluster
       // table), so wait for a pause in typing.
@@ -1181,6 +1212,7 @@ async function initStats() {
     return;
   }
   state.statMaps = r.maps;
+  state.resultsFolder = r.folder;
   $("statMap").innerHTML = `<option value="">None</option>` + r.maps.map((m) =>
     `<option value="${esc(m.id)}" title="${esc(m.id)}">${esc(m.label)} · ${esc(m.contrast)}</option>`).join("");
   $("statMap").title = r.maps[0]?.group || r.folder;
@@ -1221,6 +1253,7 @@ function showActive(d) {
   const e = state.stat;
   if (e?.df && !$("tDf").value) setTDf(e.df);
   $("statCtl").hidden = !e;
+  $("peakInfo").hidden = true;  // it described the old settings
   if (!e) { $("peaks").hidden = true; $("statInfo").textContent = ""; return; }
   $("statFor").textContent = mapLabel(e.map);
   $("statFor").title = e.map;
@@ -1348,13 +1381,54 @@ function renderPeaks(d) {
     ${cols.map((a) => `<td>${esc(c.labels[a.id] || "—")}</td>`).join("")}</tr>`).join("");
   $("peaks").innerHTML = `<div class="head"><span class="section-title" style="margin:0">Clusters</span>
       <span>${d.n_clusters} at T ${d.sign === "neg" ? "≤ −" : d.sign === "pos" ? "≥ " : "≥ ±"}${d.threshold}, k ≥ ${d.min_voxels}${d.n_clusters > d.clusters.length ? ` (top ${d.clusters.length} shown)` : ""}</span>
-      <span class="hint" style="margin:0">${esc(d.contrast)} · click a row to go to its peak · p values are uncorrected</span></div>` +
+      <span class="hint" style="margin:0">${esc(d.contrast)} · click a row to go to its peak · p values are uncorrected</span>
+      <span class="grow"></span><button type="button" class="btn small" id="clustersCsv" title="Every cluster at this threshold, k and sign, with the regions at each peak">Save CSV</button></div>` +
     (d.clusters.length ? `<table><thead><tr><th>#</th><th></th><th>Size</th><th>Peak T</th><th>p</th><th>MNI peak</th>
       ${cols.map((a) => `<th title="${esc(a.name)}">${esc(a.role)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>`
       : `<div class="hint">No clusters at this threshold.</div>`);
   $("peaks").hidden = false;
   highlightCluster(state.cluster);
 }
+// The active map's settings, as the cluster routes take them.
+const clusterParams = (e) => ({ map: e.map, threshold: e.threshold, sign: e.sign, min_voxels: e.k });
+
+// Save the whole cluster table (every cluster above k, not only the rows shown) as CSV.
+$("peaks").addEventListener("click", (ev) => {
+  if (ev.target.id !== "clustersCsv" || !state.stat) return;
+  const a = Object.assign(document.createElement("a"), { href: "/api/results/clusters.csv?" + new URLSearchParams(clusterParams(state.stat)) });
+  document.body.append(a); a.click(); a.remove();
+});
+
+// Local / global peak of the cluster at the crosshair. The maps you can see are searched
+// (the active one first, each with its own T, sign and k); a map found that way becomes
+// the active one, so the cluster table matches the jump.
+document.querySelector(".peak-go").addEventListener("click", async (ev) => {
+  const kind = ev.target.dataset.peak, at = state.last?.mm;
+  if (!kind || !state.stat || !at) return;
+  const shown = state.stats.filter((e) => e.visible);
+  const maps = [...new Set([...shown.filter((e) => e === state.stat), ...shown, state.stat])];
+  const info = $("peakInfo");
+  let e, d;
+  for (e of maps) {
+    const p = new URLSearchParams({ ...clusterParams(e), x: at[0], y: at[1], z: at[2], kind });
+    const r = await fetch("/api/results/peak?" + p);
+    d = r.ok ? await r.json() : null;
+    if (d && d.found !== false) break;
+    d = null;
+  }
+  info.hidden = false;
+  if (!d) {
+    info.textContent = `The crosshair is not in a cluster of ${maps.length > 1 ? "any open map" : esc(mapLabel(state.stat.map))} (at its T, sign and k)`;
+    return;
+  }
+  if (e !== state.stat) await activate(e);
+  const xyz = d.mm.map((v) => (state.decimals ? v : Math.round(v))).join(", ");
+  info.textContent = `${kind === "local" ? "Local" : "Global"} peak of cluster ${d.cluster + 1} in ${e.label || mapLabel(e.map)}: MNI (${xyz}) · `
+    + `T = ${d.t.toFixed(2)}` + (d.p == null ? " · no p (not an SPM T map)" : ` · p = ${fmtPText(d.p)} (one-sided, uncorrected)`);
+  await lookupAtMM(d.mm);
+  moveCrosshair(state.last.mm);  // rounded to whole mm unless decimals are on
+});
+
 // The cluster table's row for the cluster under the crosshair (null: none).
 function highlightCluster(i) {
   state.cluster = i ?? null;
@@ -1375,7 +1449,7 @@ async function lookupAtMM(mm) {
   if (state.mode === "voxel") v = await voxelFor(mm);
   if (!v) { setMode("mm"); v = mm; }
   [$("x").value, $("y").value, $("z").value] = v;
-  lookup({ fromViewer: true });
+  return lookup({ fromViewer: true });
 }
 
 function fromHash() {
@@ -1391,6 +1465,7 @@ function fromHash() {
 }
 
 async function lookup({ fromViewer = false } = {}) {
+  roundCoords();
   const grid = $("grid").value;
   store.set("grid", grid);
   const p = new URLSearchParams({ x: $("x").value, y: $("y").value, z: $("z").value, mode: state.mode, base: state.base, radius: $("radius").value });

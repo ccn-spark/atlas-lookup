@@ -3,6 +3,24 @@
 Each release is a git tag `vX.Y.Z`. The live version is shown next to the
 title in the app (and at `/api/version`, or `atlaslookup --version`).
 
+## Unreleased
+- **Local / global peak**: two buttons in the T-value range. **Local peak** climbs from
+  the crosshair to the nearest local maximum of its cluster; **Global peak** goes to the
+  cluster's strongest voxel. Both show the MNI coordinate, T and p (one-sided,
+  uncorrected). They search the shown maps, active map first, so a hidden active map no
+  longer makes them do nothing, and a click just past a cluster's edge (where the
+  smoothed colour spills) starts from the nearest cluster voxel.
+- **Cluster table as CSV**: **Save CSV** in the cluster table saves every cluster at the
+  current T, sign and k, with its peak x, y, z, T, p, size, side (L/R) and the region at
+  the peak in several atlases (with probabilities).
+- **Captures** show each map's path under its colour bar, and come with a twin,
+  `<date_time>_anat.png`: the same slices with the template brain only. Both (and 3D
+  captures) have a transparent background, with outlined text that reads on any slide.
+  The crosshair and the orientation letters (A, P, S, ...; in 3D, the orientation cube)
+  are left out of captures.
+- **Whole-mm coordinates by default**: clicks, drags, typed values, peaks and table rows
+  are rounded to whole mm, and the crosshair snaps to them. Tick **Decimal coordinates** (under x, y, z) to keep decimals.
+
 ## 0.20.0 (2026-11-03)
 - **k now thins the picture too**: the cluster-size threshold (k ≥ in the T-value range)
   used to apply only to the cluster table. Clusters smaller than k are now also removed

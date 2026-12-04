@@ -233,6 +233,59 @@ class Results:
         return None
 
 
+    def peak(self, rel: str, mm, threshold: float, sign: str = "both", min_voxels: int = 5,
+             kind: str = "local") -> dict | None:
+        """The peak of the cluster containing mm: "global" is the cluster's strongest voxel;
+        "local" is the local maximum reached by climbing from mm to ever stronger
+        neighbours (26-connected) inside the cluster. None outside every cluster."""
+        data, affine, (df, _) = self.load(rel)
+        ijk = np.rint(np.linalg.inv(affine) @ np.append(np.asarray(mm, float), 1))[:3].astype(int)
+        if not (np.all(ijk >= 0) and np.all(ijk < data.shape[:3])):
+            return None
+        found, labs = self._found(rel, threshold, sign, min_voxels)
+        keys = {f["_key"]: i for i, f in enumerate(found)}
+        ijk = self._nearest_cluster_voxel(ijk, affine, labs, keys)
+        if ijk is None:
+            return None
+        s, c = next((s, int(lab[tuple(ijk)])) for s, lab in labs.items() if (s, int(lab[tuple(ijk)])) in keys)
+        rank = keys[(s, c)]
+        if kind == "global":
+            peak = np.rint(np.linalg.inv(affine) @ np.append(found[rank]["peak_mm"], 1))[:3].astype(int)
+        else:
+            inside, strength = labs[s] == c, data if s == "pos" else -data
+            peak, steps = ijk, np.array([d for d in np.ndindex(3, 3, 3) if d != (1, 1, 1)]) - 1
+            while True:
+                nb = peak + steps
+                nb = nb[np.all((nb >= 0) & (nb < data.shape[:3]), axis=1)]
+                nb = nb[inside[tuple(nb.T)]]
+                best = nb[np.argmax(strength[tuple(nb.T)])] if len(nb) else None
+                if best is None or strength[tuple(best)] <= strength[tuple(peak)]:
+                    break
+                peak = best
+        t = float(data[tuple(peak)])
+        return {"kind": kind, "cluster": rank, "sign": s, "mm": (affine[:3, :3] @ peak + affine[:3, 3]).round(1).tolist(),
+                "voxel": (peak + 1).tolist(), "t": round(t, 3), "p": p_one_sided(t, df), "df": df}
+
+    @staticmethod
+    def _nearest_cluster_voxel(ijk, affine, labs, keys, reach: int = 2):
+        """ijk if it lies in a listed cluster, else the nearest listed-cluster voxel (in mm)
+        within `reach` voxels. The viewer interpolates overlays, so colour spills past a
+        cluster's edge; a click on that spill should still pick the cluster."""
+        def listed(v):
+            return any((s, int(lab[tuple(v)])) in keys for s, lab in labs.items())
+        shape = next(iter(labs.values())).shape
+        if listed(ijk):
+            return ijk
+        r = np.arange(-reach, reach + 1)
+        offs = np.stack(np.meshgrid(r, r, r, indexing="ij"), -1).reshape(-1, 3)
+        offs = offs[np.argsort(np.linalg.norm(offs @ affine[:3, :3].T, axis=1), kind="stable")]
+        for o in offs[1:]:
+            v = ijk + o
+            if np.all(v >= 0) and np.all(v < shape[:3]) and listed(v):
+                return v
+        return None
+
+
 def p_one_sided(t: float | None, df: float | None) -> float | None:
     """Uncorrected one-sided p in the direction of t."""
     if t is None or not df or t == 0:

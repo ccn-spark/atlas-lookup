@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The live version is shown next to the
 title in the app (and at `/api/version`, or `atlaslookup --version`).
 
-## Unreleased
+## 0.21.0 (2026-12-07)
 - **Imported maps get clusters and peaks too**: a map added with **Import new map…** now has
   the same cluster tools as one opened from the results folder, in its own row: **k ≥**
   (smaller clusters leave the picture and the table), **Local peak** / **Global peak**, a

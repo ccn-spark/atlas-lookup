@@ -3,6 +3,16 @@
 Each release is a git tag `vX.Y.Z`. The live version is shown next to the
 title in the app (and at `/api/version`, or `atlaslookup --version`).
 
+## Unreleased
+- **Imported maps get clusters and peaks too**: a map added with **Import new map…** now has
+  the same cluster tools as one opened from the results folder, in its own row: **k ≥**
+  (smaller clusters leave the picture and the table), **Local peak** / **Global peak**, a
+  cluster table (top 50, click a row to go to its peak, the row under the crosshair is
+  highlighted; **Hide/Show clusters**) and **Save CSV** with every cluster. The clusters
+  and peaks are computed in the browser and match the server's for the same file; only
+  the peak coordinates are sent to the local server, to name their regions
+  (`POST /api/peaks/labels`).
+
 ## 0.20.1 (2026-12-04)
 - **Local / global peak**: two buttons in the T-value range. **Local peak** climbs from
   the crosshair to the nearest local maximum of its cluster; **Global peak** goes to the

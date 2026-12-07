@@ -75,7 +75,9 @@ src/atlaslookup/
   screenshots.py  saves camera-button ("scr") captures as DATA_DIR/image/<date_time>.png, and the
                   overlay-free twin as <date_time>_anat.png (save_pair only accepts an existing stem)
   static/viewertools.js  crosshair toggle, slice coordinate labels, "scr" capture; exports sliceLabel() for tests
-  static/overlays.js  local NIfTI overlays read in the browser (never uploaded); exports tSf/tFromP/dfFromHeader for tests
+  static/overlays.js  local NIfTI overlays read in the browser (never uploaded); exports tSf/tFromP/dfFromHeader for tests;
+                      findClusters/clusterPeak give each imported layer the server's clusters and peaks
+                      (k, Local/Global peak, cluster table, CSV); labels come from POST /api/peaks/labels
                       dropSmallClusters() applies k to the displayed stat maps (same clusters as results._clusters)
   static/viewer3d.js  3D tab: a second NiiVue instance that mirrors the slice viewer's overlays;
                       the inflated style morphs fsaverage6 pial -> inflated (sources.export_inflated

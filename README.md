@@ -342,7 +342,7 @@ page switches to one column with the viewer on top.
 Click **⤓ Import new map…** (right of **Open map…**), or drop `.nii` / `.nii.gz`
 files on the brain) to overlay any stat map from your computer, inside the
 results folder or not. The file is read by your browser and never uploaded,
-not even to the local server. It should be in MNI space.
+not even to the local server (only cluster peak coordinates are, to name their regions). It should be in MNI space.
 
 - **Threshold** as **T ≥** or **p <**, with a live slider. p is converted to T
   with the df from the SPM header (`SPM{T_[df]}`) or the NIfTI t-test intent;
@@ -352,6 +352,13 @@ not even to the local server. It should be in MNI space.
 - **Order:** the top of the list is drawn in front. Use ⤒ / ▲ / ▼ to change it,
   or untick a layer to hide it.
 - Each layer shows its value (and p) at the crosshair.
+- **Clusters and peaks**, as for a results-folder map: **k ≥** sets the minimum
+  cluster size (smaller clusters leave the picture and the table); **Local peak** /
+  **Global peak** go to the peaks of the cluster at the crosshair; the layer's
+  cluster table (top 50, 18-connectivity as in SPM, **Hide/Show clusters**) labels
+  each peak by region, and **Save CSV** saves every cluster. The clusters are found
+  in the browser; only the peak coordinates go to the local server, to look up
+  their regions.
 
 p values are **uncorrected, one-sided**. Use SPM for FWE/FDR inference; this
 is for finding your way around the map. The server only listens on 127.0.0.1,

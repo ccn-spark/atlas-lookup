@@ -630,6 +630,7 @@ export function createViewer3D({ Niivue, NVImage, getNv, store, wrap, canvas, co
     get active() { return active; },
     get nv() { return nv3; },
     follow: () => active && sync(),
+    refresh: () => active && sync(true),  // an overlay's voxels changed in place (re-clone)
     capture: (drawBars, clearBlack) => (active && (focused || nv3) ? capture(drawBars, clearBlack) : null),
   };
 }

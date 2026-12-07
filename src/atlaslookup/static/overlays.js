@@ -148,6 +148,128 @@ export function dropSmallClusters(img, dims, threshold, sign, k, slope = 1, inte
   return blanked;
 }
 
+// --- clusters and peaks of an imported map (pure, exported for tests) -----------------
+// The same clusters, order and peaks as the server gives a results-folder map
+// (results._clusters and Results.peak), computed here because an imported map never
+// leaves the browser. Voxel index i = x + nx * (y + ny * z), as in the NIfTI file.
+
+// x, y, z of voxel index i, and whether voxel a comes before b in numpy's C order of
+// data[x, y, z] (x slowest): the server breaks ties by that order.
+const xyzOf = (i, nx, ny) => [i % nx, ((i / nx) | 0) % ny, (i / (nx * ny)) | 0];
+function cBefore(a, b, nx, ny) {
+  const [ax, ay, az] = xyzOf(a, nx, ny), [bx, by, bz] = xyzOf(b, nx, ny);
+  return ax !== bx ? ax < bx : ay !== by ? ay < by : az < bz;
+}
+
+/** Voxel (x, y, z) to mm with a 4x4 affine (rows), and back. */
+export function vox2mm(affine, v) {
+  return [0, 1, 2].map((r) => affine[r][0] * v[0] + affine[r][1] * v[1] + affine[r][2] * v[2] + affine[r][3]);
+}
+export function mm2vox(affine, mm) {
+  const [[a, b, c], [d, e, f], [g, h, k]] = affine;
+  const det = a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g);
+  const inv = [[e * k - f * h, c * h - b * k, b * f - c * e], [f * g - d * k, a * k - c * g, c * d - a * f],
+               [d * h - e * g, b * g - a * h, a * e - b * d]].map((r) => r.map((x) => x / det));
+  const t = [mm[0] - affine[0][3], mm[1] - affine[1][3], mm[2] - affine[2][3]];
+  return inv.map((r) => r[0] * t[0] + r[1] * t[1] + r[2] * t[2]);
+}
+
+/**
+ * Clusters at |T| >= threshold for each shown sign (18-connectivity, as in SPM), with at
+ * least k voxels, strongest peak first. Returns { clusters, labels }: each cluster is
+ * { sign: "pos"|"neg", voxels, peak (voxel index), peakT }, and labels holds, per voxel,
+ * 0 outside every listed cluster or the cluster's rank + 1.
+ */
+export function findClusters(img, dims, threshold, sign, k = 1, slope = 1, inter = 0) {
+  const [nx, ny, nz] = dims, n = nx * ny * nz;
+  const labels = new Int32Array(n), queue = new Int32Array(n), found = [];
+  const val = (i) => img[i] * slope + inter;
+  for (const s of sign === "both" ? [1, -1] : [sign === "neg" ? -1 : 1]) {
+    const inside = (i) => s * val(i) >= threshold;
+    const tag = new Int32Array(n);  // per sign: 0 unvisited, else cluster number
+    let num = 0;
+    for (let start = 0; start < n; start++) {
+      if (tag[start] || !inside(start)) continue;
+      num++;
+      let head = 0, tail = 0, peak = start, first = start;
+      queue[tail++] = start; tag[start] = num;
+      while (head < tail) {
+        const i = queue[head++], [x, y, z] = xyzOf(i, nx, ny);
+        if (s * val(i) > s * val(peak) || (val(i) === val(peak) && cBefore(i, peak, nx, ny))) peak = i;
+        if (cBefore(i, first, nx, ny)) first = i;
+        for (const [dx, dy, dz] of N18) {
+          const X = x + dx, Y = y + dy, Z = z + dz;
+          if (X < 0 || Y < 0 || Z < 0 || X >= nx || Y >= ny || Z >= nz) continue;
+          const j = X + nx * (Y + ny * Z);
+          if (!tag[j] && inside(j)) { tag[j] = num; queue[tail++] = j; }
+        }
+      }
+      if (tail >= k) found.push({ sign: s > 0 ? "pos" : "neg", voxels: tail, peak, peakT: val(peak),
+                                  first, members: queue.slice(0, tail) });
+    }
+  }
+  // Strongest first; ties keep the server's order (positive first, then scan order).
+  const r3 = (t) => Math.round(Math.abs(t) * 1000);
+  found.sort((a, b) => r3(b.peakT) - r3(a.peakT) || (a.sign === b.sign ? (cBefore(a.first, b.first, nx, ny) ? -1 : 1)
+                                                                          : a.sign === "pos" ? -1 : 1));
+  found.forEach((c, rank) => { for (const i of c.members) labels[i] = rank + 1; delete c.members; delete c.first; });
+  return { clusters: found, labels };
+}
+
+/**
+ * The peak of the listed cluster at voxel v (x, y, z, rounded): "global" is the cluster's
+ * strongest voxel; "local" climbs from v to ever stronger 26-neighbours inside the
+ * cluster. A point up to `reach` voxels outside every cluster (the viewer's smoothed
+ * colour spills past the edges) starts from the nearest cluster voxel in mm. Returns
+ * { cluster (rank, 0-based), peak (voxel index) } or null, as Results.peak.
+ */
+export function clusterPeak(found, img, dims, affine, v, kind = "local", slope = 1, inter = 0, reach = 2) {
+  const [nx, ny, nz] = dims, { clusters, labels } = found;
+  const ok = (x, y, z) => x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz;
+  let [x0, y0, z0] = v.map(Math.round);
+  if (!ok(x0, y0, z0)) return null;
+  let start = x0 + nx * (y0 + ny * z0);
+  if (!labels[start]) {
+    const offs = [];
+    for (let i = -reach; i <= reach; i++) for (let j = -reach; j <= reach; j++) for (let l = -reach; l <= reach; l++) {
+      const d = [0, 1, 2].map((r) => affine[r][0] * i + affine[r][1] * j + affine[r][2] * l);
+      offs.push({ o: [i, j, l], d: Math.hypot(...d) });
+    }
+    offs.sort((a, b) => a.d - b.d);  // stable: ties keep the server's order
+    start = -1;
+    for (const { o: [i, j, l] } of offs.slice(1)) {
+      const X = x0 + i, Y = y0 + j, Z = z0 + l;
+      if (ok(X, Y, Z) && labels[X + nx * (Y + ny * Z)]) { start = X + nx * (Y + ny * Z); break; }
+    }
+    if (start < 0) return null;
+  }
+  const rank = labels[start] - 1, c = clusters[rank];
+  if (kind === "global") return { cluster: rank, peak: c.peak };
+  const s = c.sign === "pos" ? 1 : -1, str = (i) => s * (img[i] * slope + inter);
+  let peak = start;
+  for (;;) {
+    const [x, y, z] = xyzOf(peak, nx, ny);
+    let best = -1;
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let l = -1; l <= 1; l++) {
+      if (!i && !j && !l) continue;
+      const X = x + i, Y = y + j, Z = z + l;
+      if (!ok(X, Y, Z)) continue;
+      const q = X + nx * (Y + ny * Z);
+      if (labels[q] === rank + 1 && (best < 0 || str(q) > str(best))) best = q;
+    }
+    if (best < 0 || str(best) <= str(peak)) break;
+    peak = best;
+  }
+  return { cluster: rank, peak };
+}
+
+// Python's f"{p:.3g}", as the results-folder CSV writes p.
+function fmt3g(p) {
+  if (p >= 1e-4) return String(+p.toPrecision(3));
+  const [m, e] = p.toExponential(2).split("e");
+  return `${+m}e${e[0]}${e.slice(1).padStart(2, "0")}`;
+}
+
 function fmtP(p) {
   if (p == null || !isFinite(p)) return "–";
   return p < 0.001 ? p.toExponential(1) : p.toFixed(3);
@@ -157,7 +279,9 @@ function fmtP(p) {
 
 // `head` holds the Add button (in the viewer's toolbar); `list` the layer controls, kept
 // below the slices so adding layers doesn't push the brain down the page.
-export function createOverlays({ NVImage, getNv, esc, head, list }) {
+// `labelsFor(points, set)` gives the regions at the cluster peaks (only the coordinates
+// go to the server) and `goTo(mm)` moves the crosshair there and looks the point up.
+export function createOverlays({ NVImage, getNv, esc, head, list, labelsFor = null, goTo = null, decimals = () => false, onVoxels = null }) {
   const layers = [];  // front (index 0) to back
   let nextId = 1, lastMM = null;
   const nv = () => getNv();
@@ -184,11 +308,18 @@ export function createOverlays({ NVImage, getNv, esc, head, list }) {
         zeroNaN(vol);
         const df = dfFromHeader(vol.hdr);
         const maxPos = Math.max(+vol.global_max || 0, 0), maxNeg = Math.max(-(+vol.global_min) || 0, 0);
-        layers.unshift({
+        const h = vol.hdr;
+        const L = {
           id: nextId++, name: file.name, vol, df, dfFromFile: df != null, maxPos, maxNeg,
           mode: "t", t: 3, p: 0.001, max: null, sign: maxNeg > 0 && maxPos > 0 ? "both" : maxNeg > 0 ? "neg" : "pos",
           cmap: DEFAULT_CMAP, cmapNeg: DEFAULT_CMAP_NEG, opacity: 0.9, visible: true, error: null,
-        });
+          // Clusters: k thins the picture as for results-folder maps, so the untouched
+          // data is kept in orig and img is rebuilt from it.
+          k: 5, orig: vol.img.slice(), dims: [h.dims[1], h.dims[2], h.dims[3]], affine: h.affine,
+          slope: h.scl_slope || 1, inter: h.scl_inter || 0, found: null, tableOpen: true, tableHtml: "", peakMsg: "",
+        };
+        layers.unshift(L);
+        recluster(L, false);
       } catch (e) {
         layers.unshift({ id: nextId++, name: file.name, error: e.message || String(e) });
       }
@@ -224,6 +355,145 @@ export function createOverlays({ NVImage, getNv, esc, head, list }) {
     L.vol.opacity = L.opacity;
     if (redraw && nv()?.volumes.includes(L.vol)) nv().updateGLVolume();
     describe(L);
+    if (redraw) schedule(L);
+  }
+
+  // --- clusters, peaks and the cluster table of a layer --------------------------------
+
+  // The cluster key: a change of threshold, sign or k needs new clusters.
+  const clusterKey = (L) => `${thresholdT(L)}|${L.sign}|${L.k}`;
+  const timers = new Map();
+  function schedule(L) {  // after a pause in dragging the slider
+    if (L.found && L.foundKey === clusterKey(L)) return;
+    clearTimeout(timers.get(L.id));
+    timers.set(L.id, setTimeout(() => recluster(L), 200));
+  }
+
+  // Find the clusters at the layer's settings, drop the voxels of clusters smaller than k
+  // from the picture, and rebuild the cluster table.
+  function recluster(L, redraw = true) {
+    if (!L.vol) return;
+    clearTimeout(timers.get(L.id));
+    const { thr, ok } = range(L);
+    L.vol.img.set(L.orig);
+    L.found = ok ? findClusters(L.orig, L.dims, thr, L.sign, L.k, L.slope, L.inter) : null;
+    L.foundKey = clusterKey(L);
+    if (L.found && L.k > 1) {
+      const { labels } = L.found, img = L.vol.img, zero = -L.inter / L.slope;
+      const pos = L.sign !== "neg", neg = L.sign !== "pos";
+      for (let i = 0; i < img.length; i++) {
+        if (labels[i]) continue;
+        const v = img[i] * L.slope + L.inter;
+        if ((pos && v >= thr) || (neg && -v >= thr)) img[i] = zero;
+      }
+    }
+    if (redraw && nv()?.volumes.includes(L.vol)) { nv().updateGLVolume(); onVoxels?.(); }
+    L.peakMsg = "";
+    const info = el(L, ".ov-peak");
+    if (info) info.hidden = true;
+    table(L);
+  }
+
+  const TABLE_ROWS = 50;  // as the results-folder cluster table
+  const peakMM = (L, i) => vox2mm(L.affine, [i % L.dims[0], ((i / L.dims[0]) | 0) % L.dims[1], (i / (L.dims[0] * L.dims[1])) | 0])
+    .map((v) => Math.round(v * 10) / 10);
+  const peakP = (L, t) => (L.df && t ? tSf(Math.abs(t), L.df) : null);
+  const vmm3 = (L) => Math.abs(L.affine[0][0] * (L.affine[1][1] * L.affine[2][2] - L.affine[1][2] * L.affine[2][1])
+    - L.affine[0][1] * (L.affine[1][0] * L.affine[2][2] - L.affine[1][2] * L.affine[2][0])
+    + L.affine[0][2] * (L.affine[1][0] * L.affine[2][1] - L.affine[1][1] * L.affine[2][0]));
+
+  async function table(L) {
+    const f = L.found, thr = thresholdT(L);
+    if (!f) { L.tableHtml = ""; L.count = null; showTable(L); return; }
+    L.count = f.clusters.length;
+    const shown = f.clusters.slice(0, TABLE_ROWS), key = L.foundKey;
+    let lab = { atlases: [], labels: [] };
+    if (labelsFor && shown.length) {
+      L.tableHtml = `<div class="hint">Labelling ${shown.length} peaks…</div>`; showTable(L);
+      lab = await labelsFor(shown.map((c) => peakMM(L, c.peak)), "table").catch(() => lab);
+      if (L.foundKey !== key || !layers.includes(L)) return;  // settings changed meanwhile
+    }
+    const cols = lab.atlases, mm3 = vmm3(L);
+    const sym = L.sign === "neg" ? "≤ −" : L.sign === "pos" ? "≥ " : "≥ ±";
+    L.tableHtml = `<div class="hint">${f.clusters.length} clusters at T ${sym}${+thr.toFixed(3)}, k ≥ ${L.k}`
+      + `${f.clusters.length > shown.length ? ` (top ${shown.length} shown)` : ""} · click a row to go to its peak · p values are uncorrected</div>`
+      + (shown.length ? `<table><thead><tr><th>#</th><th></th><th>Size</th><th>Peak T</th><th>p</th><th>MNI peak</th>
+        ${cols.map((a) => `<th title="${esc(a.name)}">${esc(a.role)}</th>`).join("")}</tr></thead><tbody>`
+        + shown.map((c, i) => `<tr data-i="${i}"><td class="num">${i + 1}</td>
+          <td class="sign ${c.sign}">${c.sign === "pos" ? "+" : "−"}</td>
+          <td class="num">${c.voxels}<span class="muted"> · ${Math.round(c.voxels * mm3)} mm³</span></td>
+          <td class="num">${c.peakT.toFixed(2)}</td><td class="num">${fmtP(peakP(L, c.peakT))}</td>
+          <td class="num">(${peakMM(L, c.peak).map((v) => Math.round(v)).join(", ")})</td>
+          ${cols.map((a) => `<td>${esc(lab.labels[i]?.[a.id] || "—")}</td>`).join("")}</tr>`).join("")
+        + `</tbody></table>` : "");
+    showTable(L);
+  }
+
+  function showTable(L) {
+    const box = el(L, ".ov-clusters"), btn = el(L, "[data-act=table]");
+    if (btn) btn.textContent = L.count == null ? "Clusters" : `${L.tableOpen ? "Hide" : "Show"} clusters (${L.count})`;
+    if (!box) return;
+    box.hidden = !L.tableOpen || !L.tableHtml;
+    box.innerHTML = L.tableHtml;
+    highlight(L);
+  }
+
+  // The rank (0-based) of the listed cluster at mm, or null.
+  function clusterAt(L, mm) {
+    if (!L.found || !mm) return null;
+    const [x, y, z] = mm2vox(L.affine, mm).map(Math.round), [nx, ny, nz] = L.dims;
+    if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) return null;
+    const rank = L.found.labels[x + nx * (y + ny * z)];
+    return rank ? rank - 1 : null;
+  }
+  function highlight(L) {
+    const at = clusterAt(L, lastMM);
+    for (const tr of list.querySelectorAll(`.ov-layer[data-id="${L.id}"] .ov-clusters tr[data-i]`)) tr.classList.toggle("active", +tr.dataset.i === at);
+  }
+
+  async function goToPeak(L, kind) {
+    const info = el(L, ".ov-peak");
+    if (!lastMM || !L.found) return;
+    const p = clusterPeak(L.found, L.orig, L.dims, L.affine, mm2vox(L.affine, lastMM), kind, L.slope, L.inter);
+    if (!p) {
+      L.peakMsg = `The crosshair is not in a cluster of this map (at its T, sign and k)`;
+    } else {
+      const mm = peakMM(L, p.peak), t = L.orig[p.peak] * L.slope + L.inter, pv = peakP(L, t);
+      L.peakMsg = `${kind === "local" ? "Local" : "Global"} peak of cluster ${p.cluster + 1}: MNI (${mm.map((v) => (decimals() ? v : Math.round(v))).join(", ")}) · `
+        + `T = ${t.toFixed(2)}` + (pv == null ? " · no p (no df)" : ` · p = ${fmtP(pv)} (one-sided, uncorrected)`);
+      if (goTo) await goTo(mm);
+    }
+    const box = el(L, ".ov-peak");
+    if (box) { box.hidden = false; box.textContent = L.peakMsg; }
+  }
+
+  // Every cluster above k (not only the rows shown) as CSV, with the CSV's atlases, as
+  // the results-folder Save CSV writes it.
+  async function saveCsv(L) {
+    const f = L.found;
+    if (!f) return;
+    const thr = thresholdT(L), pts = f.clusters.map((c) => peakMM(L, c.peak));
+    const lab = labelsFor && pts.length ? await labelsFor(pts, "csv").catch(() => ({ atlases: [], labels: [] })) : { atlases: [], labels: [] };
+    const q = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+    const lines = [`map: ${L.name} (imported)`, `df: ${L.df || "none (no df in the header)"}`,
+      `threshold: |T| >= ${+thr.toFixed(4)} (${{ both: "positive and negative", pos: "positive", neg: "negative" }[L.sign]}), cluster size k >= ${L.k} voxels`,
+      "p: uncorrected, one-sided", "regions: the label at the peak (probability for probabilistic atlases), else the nearest within 5 mm"]
+      .map((l) => q(`# ${l}`));
+    lines.push(["cluster", "sign", "x", "y", "z", "T", "p_unc", "k_voxels", "volume_mm3", "side", ...lab.atlases.map((a) => a.name)].map(q).join(","));
+    const mm3 = vmm3(L);
+    f.clusters.forEach((c, i) => {
+      const [x, y, z] = pts[i], p = peakP(L, c.peakT);
+      lines.push([i + 1, c.sign === "pos" ? "+" : "-", Math.round(x), Math.round(y), Math.round(z), +c.peakT.toFixed(3),
+        p ? fmt3g(p) : "", c.voxels, Math.round(c.voxels * mm3), x < 0 ? "L" : x > 0 ? "R" : "midline",
+        ...lab.atlases.map((a) => lab.labels[i]?.[a.id] || "")].map(q).join(","));
+    });
+    const stem = L.name.replace(/\.nii(\.gz)?$/i, "").replace(/[^\w.-]+/g, "_");
+    const a = Object.assign(document.createElement("a"), {
+      href: URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" })),
+      download: `${stem}_T${+thr.toFixed(4)}_${L.sign}_k${L.k}_clusters.csv`,
+    });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
   // Re-add this module's volumes on top of whatever the page has loaded, in list order.
@@ -281,8 +551,19 @@ export function createOverlays({ NVImage, getNv, esc, head, list }) {
           <label title="Degrees of freedom${L.dfFromFile ? " (from the file header)" : ""}">df <input type="number" data-k="df" min="1" step="1" value="${L.df ?? ""}" placeholder="?"></label>
         </div>
         <div class="hint ov-info"></div>
+        <div class="ov-row">
+          <label title="Minimum cluster size (voxels): smaller clusters are left out of the picture and the table">k ≥ <input type="number" data-k="k" min="1" step="1" value="${L.k}"></label>
+          <span class="peak-go" role="group" aria-label="Go to a peak of the cluster at the crosshair">
+            <button type="button" class="btn small" data-act="peak" data-peak="local" title="Climb from the crosshair to the nearest local maximum of its cluster">Local peak</button>
+            <button type="button" class="btn small" data-act="peak" data-peak="global" title="The strongest voxel of the cluster at the crosshair">Global peak</button></span>
+          <span class="grow"></span>
+          <button type="button" class="btn small" data-act="table" title="Show or hide this map's cluster table">Clusters</button>
+          <button type="button" class="btn small" data-act="csv" title="Every cluster at this threshold, k and sign, with the regions at each peak">Save CSV</button>
+        </div>
+        <div class="peak-info ov-peak" ${L.peakMsg ? "" : "hidden"}>${esc(L.peakMsg)}</div>
+        <div class="ov-clusters" hidden></div>
       </div>`).join("");
-    for (const L of layers) if (L.vol) { setSlider(L); describe(L); }
+    for (const L of layers) if (L.vol) { setSlider(L); describe(L); showTable(L); }
   }
 
   const el = (L, sel) => list.querySelector(`.ov-layer[data-id="${L.id}"] ${sel}`);
@@ -324,7 +605,7 @@ export function createOverlays({ NVImage, getNv, esc, head, list }) {
 
   function readout(mm) {
     lastMM = mm;
-    for (const L of layers) here(L);
+    for (const L of layers) { here(L); highlight(L); }
   }
 
   const layerOf = (e) => layers.find((L) => L.id === +e.target.closest(".ov-layer")?.dataset.id);
@@ -341,6 +622,11 @@ export function createOverlays({ NVImage, getNv, esc, head, list }) {
       if (mode === "t" && isFinite(thr)) L.t = +thr.toFixed(2);
       L.mode = mode; apply(L); render(); return;
     }
+    const row = e.target.closest(".ov-clusters tr[data-i]");
+    if (row && L.found) { const c = L.found.clusters[+row.dataset.i]; if (c && goTo) goTo(peakMM(L, c.peak)); return; }
+    if (act === "peak") { goToPeak(L, e.target.closest("[data-peak]").dataset.peak); return; }
+    if (act === "table") { L.tableOpen = !L.tableOpen; showTable(L); return; }
+    if (act === "csv") { saveCsv(L); return; }
     if (!act) return;
     const i = layers.indexOf(L);
     if (act === "remove") { layers.splice(i, 1); if (L.vol && nv()?.volumes.includes(L.vol)) nv().removeVolume(L.vol); }
@@ -371,6 +657,7 @@ export function createOverlays({ NVImage, getNv, esc, head, list }) {
     if (!L?.vol || !k) return;
     if (k === "visible") { L.visible = e.target.checked; sync(); render(); }
     else if (["sign", "cmap", "cmapNeg"].includes(k)) { L[k] = e.target.value; apply(L); }
+    else if (k === "k") { L.k = Math.max(1, Math.round(+e.target.value) || 1); e.target.value = L.k; recluster(L); }
   });
 
   // Colour bars for the visible layers, front first: one per shown sign.

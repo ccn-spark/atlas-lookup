@@ -439,16 +439,18 @@
   :root[data-theme="dark"] .where .stat.neg { background: #182a40; color: #9cc3f2; }
   main > section { min-width: 0; }  /* let wide tables scroll instead of widening the page */
   #peaks { margin-bottom: 14px; overflow-x: auto; }
+  .ov-clusters { margin-top: 8px; max-height: 300px; overflow: auto; }
+  .ov-clusters[hidden] { display: none; }
   #peaks[hidden] { display: none; }
-  #peaks table { border-collapse: collapse; width: 100%; font-size: 13px; }
-  #peaks th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  #peaks td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  #peaks td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  #peaks tbody tr { cursor: pointer; } #peaks tbody tr:hover { background: var(--accent-soft); }
-  #peaks tr.active { background: var(--accent-soft); }
-  #peaks .sign { font-weight: 700; } #peaks .sign.pos { color: #c25a00; } #peaks .sign.neg { color: #2f6fb5; }
+  #peaks table, .ov-clusters table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  #peaks th, .ov-clusters th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  #peaks td, .ov-clusters td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  #peaks td.num, .ov-clusters td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #peaks tbody tr, .ov-clusters tbody tr { cursor: pointer; } #peaks tbody tr:hover, .ov-clusters tbody tr:hover { background: var(--accent-soft); }
+  #peaks tr.active, .ov-clusters tr.active { background: var(--accent-soft); }
+  #peaks .sign, .ov-clusters .sign { font-weight: 700; } #peaks .sign.pos, .ov-clusters .sign.pos { color: #c25a00; } #peaks .sign.neg, .ov-clusters .sign.neg { color: #2f6fb5; }
   #peaks .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
-  #peaks .muted { color: var(--muted); }
+  #peaks .muted, .ov-clusters .muted { color: var(--muted); }
   .peak-go { display: inline-flex; gap: 4px; }
   .peak-info { flex-basis: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
   .peak-info[hidden] { display: none; }
@@ -884,7 +886,15 @@ async function initViewer() {
   await nv.attachToCanvas($("gl"));
   await nv.loadVolumes([{ url: "/api/template.nii.gz", colormap: "gray" }]);
   nv.setSliceType(nv.sliceTypeMultiplanar);
-  overlaysApi = createOverlays({ NVImage, esc, getNv: () => nv, head: $("ovHead"), list: $("ovPanel") });
+  overlaysApi = createOverlays({
+    NVImage, esc, getNv: () => nv, head: $("ovHead"), list: $("ovPanel"),
+    // Cluster tables of imported maps: only the peak coordinates go to the server.
+    labelsFor: (points, set) => fetch("/api/peaks/labels", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                            body: JSON.stringify({ points, set }) }).then((r) => (r.ok ? r.json() : Promise.reject(r))),
+    goTo: async (mm) => { await lookupAtMM(mm); moveCrosshair(state.last.mm); },
+    decimals: () => state.decimals,
+    onVoxels: () => view3d?.refresh(),  // k changed which voxels an imported map shows
+  });
   viewerTools = createViewerTools({
     getNv: () => nv, store, isQuiz: () => !!quizApi?.active,
     getCoords: () => ({ mode: state.mode, base: state.base, grid: state.grids.find((g) => g.id === $("grid").value) }),

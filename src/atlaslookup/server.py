@@ -34,6 +34,8 @@ GET /api/results/clusters.csv?(same)     every cluster above k as a CSV file: pe
                                          k, side (L/R) and the region at the peak in several atlases
 GET /api/results/peak?map=&x=&y=&z=&threshold=&sign=&min_voxels=&kind=local|global
                                          the local or global peak of the cluster containing x, y, z
+POST /api/peaks/labels                   body: {"points": [[x, y, z], ...], "set": "table"|"csv"}; the regions
+                                         at each point (cluster table of a map imported in the browser)
 GET /api/lookup?...&map={id}             adds the T / p value at the point
 POST /api/screenshot                     body: a PNG of the viewer; saved as image/<date_time>.png and shown in Finder/Explorer
 POST /api/screenshot?pair=<date_time>    its anatomy-only twin, saved next to it as <date_time>_anat.png
@@ -461,6 +463,23 @@ def results_clusters_csv(
     name = f"{stem}_T{threshold:g}_{sign}_k{min_voxels}_clusters.csv"
     return Response(out.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.post("/api/peaks/labels")
+async def peaks_labels(request: Request):
+    """Regions at a list of points, for the cluster table of a map imported in the browser.
+    Only the peak coordinates are sent, never the map. Body: {"points": [[x, y, z], ...],
+    "set": "table" | "csv"}; "table" uses the cluster table's atlases, "csv" the CSV's."""
+    if request.headers.get("content-type", "").split(";")[0] != "application/json":
+        raise HTTPException(415, "Send JSON")
+    body = await request.json()
+    points = body.get("points") if isinstance(body, dict) else None
+    if not isinstance(points, list) or len(points) > 100_000 or not all(
+            isinstance(p, list) and len(p) == 3 and all(isinstance(v, (int, float)) for v in p) for p in points):
+        raise HTTPException(422, "points: a list of [x, y, z]")
+    ids = [i for i in (CSV_ATLASES if body.get("set") == "csv" else PEAK_ATLASES) if i in ATLASES]
+    return {"atlases": [{"id": i, "role": ATLASES[i].manifest.role, "name": ATLASES[i].manifest.name} for i in ids],
+            "labels": [_peak_labels([float(v) for v in p], ids) for p in points]}
 
 
 @app.get("/api/results/clusters")

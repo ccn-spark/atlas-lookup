@@ -1270,6 +1270,77 @@ def test_k_removes_the_same_clusters_on_the_slices_as_in_the_table(tmp_path):
         assert np.array_equal(shown[~supra], t[~supra])      # nothing else is touched
 
 
+def test_imported_map_clusters_and_peaks_match_the_server(tmp_path):
+    """static/overlays.js findClusters / clusterPeak (an imported map's cluster table and
+    Local / Global peak, computed in the browser) give the server's clusters, order and
+    peaks for the same file, on a grid with x flipped."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    from scipy import ndimage
+
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    import atlaslookup
+    from atlaslookup.results import Results
+
+    rng = np.random.default_rng(1)
+    d = (ndimage.gaussian_filter(rng.standard_normal((30, 36, 28)), 1.5) * 12).astype(np.float32)
+    d[3, 4, 5] = d[3, 4, 6] = 9.0  # a tied peak: the server's (numpy's) order decides
+    aff = np.array([[-3, 0, 0, 45], [0, 3, 0, -63], [0, 0, 3, -36], [0, 0, 0, 1]], float)
+    img = nib.Nifti1Image(d, aff)
+    img.header["descrip"] = b"SPM{T_[20.0]} - c"
+    img.to_filename(str(tmp_path / "spmT_0001.nii"))
+    r = Results(tmp_path)
+    points = [[-39, 9, 33], [20, -10, 5], [-30, 10, -5], [10, 10, 10], [-12, -30, 0], [0, 36, -36]]
+    cases = [(2.0, "both", 1), (2.0, "both", 5), (2.5, "pos", 3), (1.8, "neg", 6)]
+    want = []
+    for thr, sign, k in cases:
+        cl = r.clusters("spmT_0001.nii", thr, sign, k, limit=10**6)["clusters"]
+        pk = [r.peak("spmT_0001.nii", mm, thr, sign, k, kind) for mm in points for kind in ("local", "global")]
+        want.append({"clusters": [[c["sign"], c["voxels"], c["peak_mm"], c["peak_t"]] for c in cl],
+                     "peaks": [p and [p["cluster"], p["mm"]] for p in pk]})
+    js = Path(atlaslookup.__file__).parent / "static" / "overlays.js"
+    script = (f"import {{ findClusters, clusterPeak, vox2mm, mm2vox }} from {str(js)!r};"
+              f"const img = new Float32Array({json.dumps(d.ravel(order='F').tolist())}), dims = {list(d.shape)};"
+              f"const aff = {json.dumps(aff.tolist())}, pts = {json.dumps(points)};"
+              "const xyz = (i) => [i % dims[0], ((i / dims[0]) | 0) % dims[1], (i / (dims[0] * dims[1])) | 0];"
+              "const mm = (i) => vox2mm(aff, xyz(i)).map((v) => Math.round(v * 10) / 10);"
+              f"console.log(JSON.stringify({json.dumps(cases)}.map(([thr, sign, k]) => {{"
+              "  const f = findClusters(img, dims, thr, sign, k);"
+              "  return { clusters: f.clusters.map((c) => [c.sign, c.voxels, mm(c.peak), +c.peakT.toFixed(3)]),"
+              "           peaks: pts.flatMap((p) => ['local', 'global'].map((kind) => {"
+              "             const q = clusterPeak(f, img, dims, aff, mm2vox(aff, p), kind); return q && [q.cluster, mm(q.peak)]; })) };"
+              "})));")
+    # The map is too big for a command line: node reads the script from stdin.
+    out = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    for g, w in zip(got, want):
+        assert g["clusters"] == w["clusters"]
+        assert g["peaks"] == w["peaks"]
+    assert any(p for w in want for p in w["peaks"]) and any(p is None for w in want for p in w["peaks"])
+
+
+def test_peak_labels_route(toy_atlas, monkeypatch):
+    """POST /api/peaks/labels: the regions at a list of points (JSON only)."""
+    from fastapi.testclient import TestClient
+    from atlaslookup import server
+    aid = toy_atlas.manifest.id
+    monkeypatch.setattr(server, "ATLASES", {aid: toy_atlas})
+    monkeypatch.setattr(server, "PEAK_ATLASES", [aid])
+    c = TestClient(server.app)
+    r = c.post("/api/peaks/labels", json={"points": [[0, 0, 0], [1.5, 2, -3]], "set": "table"})
+    assert r.status_code == 200
+    body = r.json()
+    assert [a["id"] for a in body["atlases"]] == [aid]
+    assert body["labels"][0][aid] and len(body["labels"]) == 2
+    assert c.post("/api/peaks/labels", content=b"points", headers={"Content-Type": "text/plain"}).status_code == 415
+    assert c.post("/api/peaks/labels", json={"points": [[0, 0]]}).status_code == 422
+
+
 def test_choose_results_folder(results_dir, tmp_path, monkeypatch):
     """The UI can list folder names anywhere and switch the results folder; maps are still
     read only inside the chosen folder, and cross-site posts are refused."""
